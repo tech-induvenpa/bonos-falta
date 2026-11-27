@@ -1,9 +1,10 @@
 // Cálculo puro del bono: lo usa la hoja (Apps Script) y lo prueban los tests (node).
 const TODOS = 'Todos';
-const TIPOS = ['De conducta'];
 
 // Fechas como 'AAAA-MM-DD' para comparar por día sin líos de zona horaria.
-function calcularResumen(personas, pesos, faltas, desde, hasta) {
+// El bono va para arriba y para abajo: «bono» es el total en juego (200 = de −100 a +100) y cada
+// falta quita su peso sobre ese total. Lo de referidos es fijo: las faltas no lo tocan.
+function calcularResumen(personas, pesos, faltas, desde, hasta, porReferido = {}) {
   const vigentes = faltas.filter((f) => {
     const dia = f.fecha || f.registro;
     return !f.anulada && dia >= desde && dia <= hasta;
@@ -12,16 +13,36 @@ function calcularResumen(personas, pesos, faltas, desde, hasta) {
     if (!(f.gravedad in pesos)) throw new Error(`La gravedad «${f.gravedad}» no está en la pestaña Pesos.`);
   });
 
-  return personas.map(({ nombre, bono }) => {
+  const centimos = (n) => Math.round(n * 100) / 100 + 0; // + 0: sin «−0» en la hoja
+  return personas.map(({ nombre, bono, rol }) => {
     const suyas = vigentes.filter((f) => f.afecta.includes(TODOS) || f.afecta.includes(nombre));
     const descuento = Math.min(1, suyas.reduce((suma, f) => suma + pesos[f.gravedad], 0));
+    // shortcut: un referido cuenta si sigue en la lista al calcular, sin fechas de entrada o salida; la historia queda en las copias «Pagado».
+    const refirioA = personas.filter((p) => p.refirio === nombre && p.nombre !== nombre).map((p) => p.nombre);
+    const porReferidos = refirioA.length * (porReferido[rol] || 0);
+    const bonoDelMes = bono === null ? null : centimos(bono * (0.5 - descuento)); // sin monto todavía: solo el descuento
     return {
       nombre,
       bono,
       descuento,
-      cobra: bono === null ? null : Math.round(bono * (1 - descuento) * 100) / 100, // sin monto todavía: solo el descuento
+      bonoDelMes,
+      porReferidos,
+      total: bonoDelMes === null ? null : centimos(bonoDelMes + porReferidos),
       faltas: suyas.map((f) => ({ fecha: f.fecha || f.registro, gravedad: f.gravedad, detalle: f.detalle })),
+      refirioA,
     };
+  });
+}
+
+// Un nombre o un rol mal escrito dejaría un referido sin pagar en silencio: la hoja muestra estos avisos.
+function avisosDeReferidos(personas, porReferido) {
+  const porNombre = new Map(personas.map((p) => [p.nombre, p]));
+  return personas.filter((p) => p.refirio).flatMap((p) => {
+    const quien = porNombre.get(p.refirio);
+    if (p.refirio === p.nombre) return [`${p.nombre} figura como referido de sí mismo: no se paga.`];
+    if (!quien) return [`«${p.refirio}», quien refirió a ${p.nombre}, no está en la lista: no se le paga.`];
+    if (!(quien.rol in porReferido)) return [`${quien.nombre} refirió a ${p.nombre}, pero el rol «${quien.rol}» no está en la pestaña Referidos: no se le paga.`];
+    return [];
   });
 }
 
@@ -29,10 +50,10 @@ function calcularResumen(personas, pesos, faltas, desde, hasta) {
 // El mensaje es para Marcos: la página lo muestra tal cual.
 class FaltaInvalida extends Error {}
 
-function registrarFalta(entrada, { personas, gravedades, hoy, abiertoDesde }) {
+function registrarFalta(entrada, { personas, gravedades, lugares, hoy, abiertoDesde }) {
   if (!entrada.id) throw new FaltaInvalida('No se pudo preparar la falta: recarga la página.');
-  if (!TIPOS.includes(entrada.tipo)) throw new FaltaInvalida('Elige el tipo de falta.');
   if (!gravedades.includes(entrada.gravedad)) throw new FaltaInvalida('Elige la gravedad.');
+  if (!lugares.includes(entrada.lugar)) throw new FaltaInvalida('Elige el lugar.');
   const detalle = String(entrada.detalle || '').trim();
   if (!detalle) throw new FaltaInvalida('Escribe qué pasó.');
   if (detalle.length > 2000) throw new FaltaInvalida('El texto de qué pasó es muy largo: resúmelo.');
@@ -46,8 +67,8 @@ function registrarFalta(entrada, { personas, gravedades, hoy, abiertoDesde }) {
   const afecta = personas.filter((p) => entrada.afecta.includes(p));
   return {
     id: entrada.id,
-    tipo: entrada.tipo,
     gravedad: entrada.gravedad,
+    lugar: entrada.lugar,
     afecta,
     aTodos: afecta.length === personas.length,
     detalle,
@@ -71,5 +92,5 @@ function siguientePeriodo(hasta) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { calcularResumen, registrarFalta, siguientePeriodo, FaltaInvalida, TODOS, TIPOS };
+  module.exports = { calcularResumen, avisosDeReferidos, registrarFalta, siguientePeriodo, FaltaInvalida, TODOS };
 }

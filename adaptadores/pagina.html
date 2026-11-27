@@ -31,7 +31,8 @@
   .grupo { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
   .fila { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .fila > .ficha, .plegar { white-space: nowrap; }
-  .plegar { font: inherit; font-size: 15px; color: var(--accent); background: none; border: 0; min-height: 44px; padding: 0 4px; cursor: pointer; }
+  .plegar, .limpiar { font: inherit; font-size: 15px; color: var(--accent); background: none; border: 0; min-height: 44px; padding: 0 4px; cursor: pointer; }
+  .limpiar:disabled { color: var(--muted); cursor: default; }
   .plegar::after { content: " ▾"; }
   .plegar[aria-expanded="true"]::after { content: " ▴"; }
   /* Los nombres solo se despliegan si hace falta elegir uno por uno; en dos columnas en el teléfono. */
@@ -59,10 +60,6 @@
 
   <form id="falta" hidden>
     <fieldset>
-      <legend>Tipo de falta</legend>
-      <div class="fichas" id="tipos"></div>
-    </fieldset>
-    <fieldset>
       <legend>Gravedad</legend>
       <div class="fichas" id="gravedades"></div>
     </fieldset>
@@ -70,7 +67,10 @@
       <legend>¿A quién afecta?</legend>
       <div>
         <p id="cuantos" aria-live="polite"></p>
-        <label class="ficha fuerte"><input type="checkbox" id="todos"> Todos</label>
+        <div class="fila">
+          <label class="ficha fuerte"><input type="checkbox" id="todos"> Todos</label>
+          <button type="button" class="limpiar" id="limpiar">Limpiar</button>
+        </div>
         <div id="grupos"></div>
       </div>
     </fieldset>
@@ -78,6 +78,10 @@
       <label for="detalle">¿Qué pasó?</label>
       <textarea id="detalle" maxlength="2000" required></textarea>
     </div>
+    <fieldset>
+      <legend>Lugar</legend>
+      <div class="fichas" id="lugares"></div>
+    </fieldset>
     <fieldset>
       <legend>Fecha de la falta</legend>
       <div class="fecha">
@@ -151,6 +155,7 @@
       b.textContent = `${suyas.filter((c) => c.checked).length} de ${suyas.length}`;
     });
     $('#todos').checked = todas.length > 0 && marcadas === todas.length;
+    $('#limpiar').disabled = !marcadas;
     $('#cuantos').textContent = !marcadas ? 'Todavía no marcaste a nadie.'
       : marcadas === todas.length ? `Afecta a todos (${marcadas}).`
       : `Afecta a ${marcadas} ${marcadas === 1 ? 'persona' : 'personas'}.`;
@@ -181,11 +186,11 @@
 
   function pintar(d) {
     datos = d;
-    $('#tipos').replaceChildren(...d.tipos.map((t) => ficha('radio', 'tipo', t)));
     $('#gravedades').replaceChildren(...d.gravedades.map((g) => ficha('radio', 'gravedad', g.gravedad, g.texto)));
     const porRol = new Map();
     d.personas.forEach((p) => porRol.set(p.rol, [...(porRol.get(p.rol) || []), p.nombre]));
     $('#grupos').replaceChildren(...[...porRol].map(([rol, nombres]) => grupo(rol, nombres)));
+    $('#lugares').replaceChildren(...d.lugares.map((l) => ficha('radio', 'lugar', l)));
     $('#fecha').max = d.hoy;
     $('#cargando').hidden = true;
     nueva();
@@ -195,6 +200,10 @@
     const t = e.target;
     if (t.id === 'todos') casillas().forEach((c) => { c.checked = t.checked; });
     else if (t.dataset.grupo) casillas().filter((c) => c.dataset.de === t.dataset.grupo).forEach((c) => { c.checked = t.checked; });
+    sincronizar();
+  });
+  $('#limpiar').addEventListener('click', () => {
+    casillas().forEach((c) => { c.checked = false; });
     sincronizar();
   });
 
@@ -212,8 +221,8 @@
     const f = new FormData(e.target);
     const entrada = {
       id,
-      tipo: f.get('tipo'),
       gravedad: f.get('gravedad'),
+      lugar: f.get('lugar'),
       afecta: f.getAll('persona'),
       detalle: $('#detalle').value,
       fecha: $('#fecha').value,

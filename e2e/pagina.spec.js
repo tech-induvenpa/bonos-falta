@@ -12,7 +12,7 @@ async function abrir(page, { fallarPrimerEnvio = false } = {}) {
     const datos = {
       personas: [{ nombre: 'Pedro', rol: 'Montacarguistas' }, { nombre: 'Luis', rol: 'Montacarguistas' }, { nombre: 'Ana', rol: 'Ayudantes' }],
       gravedades: [{ gravedad: 'Leve', texto: 'Leve · 5 %' }, { gravedad: 'Media', texto: 'Media · 50 %' }, { gravedad: 'Grave', texto: 'Grave · 100 %' }],
-      tipos: ['De conducta'], hoy: '2026-11-16', ayer: '2026-11-15',
+      lugares: ['A', 'B', 'C', 'D', 'E'], hoy: '2026-11-16', ayer: '2026-11-15',
     };
     const runner = () => {
       let ok = () => {};
@@ -37,9 +37,11 @@ async function abrir(page, { fallarPrimerEnvio = false } = {}) {
 
 const verNombres = (page, rol) => page.locator('.grupo', { hasText: rol }).getByRole('button').click();
 
+const lugar = (page, l) => page.getByRole('radio', { name: l, exact: true });
+
 async function llenar(page) {
-  await page.getByLabel('De conducta').check();
   await page.getByLabel('Media').check();
+  await lugar(page, 'B').check();
   await page.getByLabel('Todos').check();
   await verNombres(page, 'Ayudantes');
   await page.getByLabel('Ana').uncheck();
@@ -104,10 +106,38 @@ test('cada gravedad muestra cuánto quita, según la hoja', async ({ page }) => 
   await expect(page.getByText('Crítica')).toHaveCount(0);
 });
 
+test('«Limpiar» desmarca a todos los afectados de un golpe', async ({ page }) => {
+  await abrir(page);
+  const limpiar = page.getByRole('button', { name: 'Limpiar' });
+  await expect(limpiar).toBeDisabled();
+  await page.getByLabel('Todos').check();
+  await limpiar.click();
+  for (const nombre of ['Todos', 'Montacarguistas', 'Ayudantes']) await expect(page.getByLabel(nombre)).not.toBeChecked();
+  await verNombres(page, 'Montacarguistas');
+  await expect(page.getByLabel('Pedro')).not.toBeChecked();
+  await expect(page.getByText('Todavía no marcaste a nadie')).toBeVisible();
+  await expect(limpiar).toBeDisabled();
+});
+
+test('pide el lugar con los de la hoja, y ya no el tipo de falta', async ({ page }) => {
+  await abrir(page);
+  for (const l of ['A', 'B', 'C', 'D', 'E']) await expect(lugar(page, l)).toBeVisible();
+  await expect(page.getByText('Tipo de falta')).toHaveCount(0);
+  await expect(page.getByText('De conducta')).toHaveCount(0);
+});
+
+test('sin lugar no se envía', async ({ page }) => {
+  await abrir(page);
+  await llenar(page);
+  await lugar(page, 'B').evaluate((r) => { r.checked = false; });
+  await page.getByRole('button', { name: 'Registrar falta' }).click();
+  expect(await enviadas(page)).toEqual([]);
+});
+
 test('sin fecha no se envía; «Ayer» la llena', async ({ page }) => {
   await abrir(page);
-  await page.getByLabel('De conducta').check();
   await page.getByLabel('Leve').check();
+  await lugar(page, 'A').check();
   await verNombres(page, 'Montacarguistas');
   await page.getByLabel('Pedro').check();
   await page.getByLabel('¿Qué pasó?').fill('Pelea');
@@ -124,8 +154,9 @@ test('registra la falta con lo que eligió Marcos', async ({ page }) => {
   await expect(page.getByText('Falta registrada.')).toBeVisible();
   const [falta] = await enviadas(page);
   expect(falta).toMatchObject({
-    tipo: 'De conducta', gravedad: 'Media', afecta: ['Pedro', 'Luis'], detalle: 'Llegó tarde', fecha: '2026-11-16',
+    gravedad: 'Media', lugar: 'B', afecta: ['Pedro', 'Luis'], detalle: 'Llegó tarde', fecha: '2026-11-16',
   });
+  expect(falta).not.toHaveProperty('tipo');
   expect(falta.id).toBeTruthy();
   expect(typeof falta.segundos).toBe('number');
 });

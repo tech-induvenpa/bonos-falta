@@ -14,7 +14,7 @@ function datosDePagina() {
     personas: leerNombres_().map((nombre) => ({ nombre, rol: rolDe[nombre] })),
     // Cada gravedad dice cuánto quita, tomado de la pestaña Pesos: el texto nunca queda viejo.
     gravedades: Object.entries(leerPesos_()).map(([gravedad, peso]) => ({ gravedad, texto: `${gravedad} · ${Math.round(peso * 1000) / 10} %` })),
-    tipos: TIPOS,
+    lugares: leerLugares_(),
     hoy: diaDeHoy_(0),
     ayer: diaDeHoy_(-1),
   };
@@ -24,7 +24,7 @@ function datosDePagina() {
 function guardarFalta(entrada) {
   try {
     const falta = registrarFalta(entrada, {
-      personas: leerNombres_(), gravedades: Object.keys(leerPesos_()), hoy: diaDeHoy_(0), abiertoDesde: dia_(periodo_().desde),
+      personas: leerNombres_(), gravedades: Object.keys(leerPesos_()), lugares: leerLugares_(), hoy: diaDeHoy_(0), abiertoDesde: dia_(periodo_().desde),
     });
     agregarFalta_(falta);
     return { ok: true };

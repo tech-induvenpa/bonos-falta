@@ -2,7 +2,6 @@
 // Las funciones con _ al final son privadas: la página pública (google.script.run) no puede llamarlas.
 const ESTADO = 'Estado del bono';
 const PREGUNTA = {
-  tipo: 'Tipo de falta',
   gravedad: 'Gravedad',
   afecta: '¿A quién afecta?',
   detalle: '¿Qué pasó?',
@@ -12,7 +11,7 @@ const ANULADA = 'Anulada (escribe el motivo)';
 const ID = 'Id';
 const A_TODOS = '¿A todos?';
 const SEGUNDOS = 'Segundos para registrar';
-const GRAVEDADES = ['Leve', 'Media', 'Grave'];
+const LUGAR = 'Lugar';
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Bono')
@@ -21,58 +20,10 @@ function onOpen() {
     .addToUi();
 }
 
-// Se corrió una sola vez (16-nov-2026) para armar la hoja. El formulario de Google que crea
-// fue la primera entrada de faltas; la página (web.js) lo reemplazó.
-function crear_() {
-  const props = PropertiesService.getDocumentProperties();
-  if (props.getProperty('formId')) throw new Error('El formulario ya existe: no lo creo dos veces.');
-  const libro = SpreadsheetApp.getActive();
-  libro.setSpreadsheetTimeZone('America/Caracas');
-
-  const personas = libro.getSheets()[0].setName('Personas');
-  personas.getRange('A1:B1').setValues([['Nombre', 'Bono ($)']]).setFontWeight('bold');
-  personas.setFrozenRows(1);
-
-  const pesos = libro.insertSheet('Pesos');
-  pesos.getRange('A1:B4').setValues([['Gravedad', 'Descuento'], ['Leve', 0.05], ['Media', 0.5], ['Grave', 1]]);
-  pesos.getRange('A1:B1').setFontWeight('bold');
-  pesos.getRange('B2:B4').setNumberFormat('0.00%');
-
-  const hoy = new Date();
-  const resumen = libro.insertSheet(ESTADO);
-  resumen.getRange('A1:B2').setValues([
-    ['Desde', new Date(hoy.getFullYear(), hoy.getMonth(), 1)],
-    ['Hasta', new Date(hoy.getFullYear(), hoy.getMonth() + 1, 0)],
-  ]);
-  resumen.getRange('B1:B2').setNumberFormat('dd/MM/yyyy');
-  resumen.getRange('A1:A2').setFontWeight('bold');
-
-  const form = FormApp.create('Registrar una falta');
-  form.setDescription('Bono por desempeño de Induvenpa. Una falta por envío.');
-  form.setConfirmationMessage('Falta registrada.');
-  try { form.setRequireLogin(false); } catch (e) { /* cuentas sin Workspace no restringen por dominio */ }
-  form.addMultipleChoiceItem().setTitle(PREGUNTA.tipo).setChoiceValues(TIPOS).setRequired(true);
-  form.addMultipleChoiceItem().setTitle(PREGUNTA.gravedad).setChoiceValues(GRAVEDADES)
-    .setHelpText('Grave: pierde el bono completo del mes.').setRequired(true);
-  form.addCheckboxItem().setTitle(PREGUNTA.afecta).setChoiceValues([TODOS]).setRequired(true);
-  form.addParagraphTextItem().setTitle(PREGUNTA.detalle).setRequired(true);
-  form.addDateItem().setTitle(PREGUNTA.fecha).setHelpText('Déjala vacía si fue hoy.').setRequired(false);
-  form.setDestination(FormApp.DestinationType.SPREADSHEET, libro.getId());
-  SpreadsheetApp.flush();
-
-  const faltas = libro.getSheets().find((h) => h.getFormUrl());
-  faltas.setName('Faltas');
-  faltas.getRange(1, faltas.getLastColumn() + 1).setValue(ANULADA);
-  props.setProperty('formId', form.getId());
-
-  ScriptApp.newTrigger('alEditar').forSpreadsheet(libro).onEdit().create();
-  Logger.log('Enlace para Marcos: ' + form.shortenFormUrl(form.getPublishedUrl()));
-}
-
-// Activador de edición creado por crear_(). Las escrituras del script no lo disparan: no hay bucle.
+// Activador de edición, creado el 16-nov-2026 al armar la hoja. Las escrituras del script no lo disparan: no hay bucle.
 function alEditar(e) {
   const hoja = e.range.getSheet().getName();
-  if (['Personas', 'Pesos', 'Faltas', ESTADO].includes(hoja)) actualizarEstado();
+  if (['Personas', 'Pesos', 'Referidos', 'Faltas', ESTADO].includes(hoja)) actualizarEstado();
   // shortcut: sigue sincronizando el formulario viejo; quitarlo cuando se cierre ese formulario.
   if (hoja === 'Personas') actualizarPersonas_();
 }
@@ -81,11 +32,13 @@ function alEditar(e) {
 function actualizarEstado() {
   const aviso = hojaEstado_().getRange('A3');
   try {
-    if (armarResumen_()) aviso.setValue('Falta el monto del bono en Personas: por ahora solo se ve el descuento.').setFontColor('#56616c');
+    const { faltaMonto, avisos } = armarResumen_();
+    const textos = [faltaMonto ? 'Falta el monto del bono en Personas: por ahora solo se ve el descuento.' : '', ...avisos].filter(Boolean);
+    if (textos.length) aviso.setValue(textos.join('\n')).setFontColor('#56616c');
     else aviso.clearContent();
   } catch (e) {
     aviso.setValue('No se pudo calcular: ' + e.message).setFontColor('#b3261e');
-    hojaEstado_().getRange('A4:E').clearContent(); // sin cálculo no se muestra una tabla vieja
+    hojaEstado_().getRange('A4:H').clearContent(); // sin cálculo no se muestra una tabla vieja
   }
 }
 
@@ -103,13 +56,13 @@ function agregarFalta_(falta) {
   lock.waitLock(20000); // revisar el Id y agregar la fila tienen que ser un solo paso
   try {
     const hoja = libro.getSheetByName('Faltas');
-    const titulos = asegurarColumnas_(hoja, [ID, A_TODOS, SEGUNDOS]);
+    const titulos = asegurarColumnas_(hoja, [ID, A_TODOS, SEGUNDOS, LUGAR]);
     const filas = hoja.getLastRow() - 1;
     const ids = filas > 0 ? hoja.getRange(2, titulos.indexOf(ID) + 1, filas).getValues().flat() : [];
     if (ids.includes(falta.id)) return;
     const valor = {
-      [PREGUNTA.tipo]: falta.tipo,
       [PREGUNTA.gravedad]: falta.gravedad,
+      [LUGAR]: falta.lugar,
       [PREGUNTA.afecta]: falta.afecta.join(', '),
       [PREGUNTA.detalle]: comoTexto_(falta.detalle),
       [PREGUNTA.fecha]: Utilities.parseDate(falta.fecha, libro.getSpreadsheetTimeZone(), 'yyyy-MM-dd'),
@@ -156,7 +109,7 @@ function cerrarPeriodo() {
     const nombre = `Pagado ${fecha(desde)} a ${fecha(hasta)}`.replace(/\//g, '-');
     if (libro.getSheetByName(nombre)) throw new Error('Ese período ya se cerró.');
     // Si algo impide calcular, o falta algún monto, no se cierra: no se paga con datos incompletos.
-    if (armarResumen_()) throw new Error('Falta el monto del bono de alguien en Personas: no se puede cerrar el período.');
+    if (armarResumen_().faltaMonto) throw new Error('Falta el monto del bono de alguien en Personas: no se puede cerrar el período.');
     hojaEstado_().copyTo(libro).setName(nombre).protect().setWarningOnly(true);
     const siguiente = siguientePeriodo(dia_(hasta));
     const tz = libro.getSpreadsheetTimeZone();
@@ -189,15 +142,22 @@ function dia_(fecha) {
 function armarResumen_() {
   const { desde, hasta } = periodo_();
   const resumen = hojaEstado_();
-  const filas = calcularResumen(leerPersonas_(), leerPesos_(), leerFaltas_(dia_), dia_(desde), dia_(hasta));
-  resumen.getRange('A4:E').clearContent();
-  resumen.getRange('A4:E4').setValues([['Nombre', 'Bono ($)', 'Descuento', 'Cobra ($)', 'Faltas']]).setFontWeight('bold');
-  if (!filas.length) return false;
+  const personas = leerPersonas_();
+  const porReferido = leerPorReferido_();
+  const filas = calcularResumen(personas, leerPesos_(), leerFaltas_(dia_), dia_(desde), dia_(hasta), porReferido);
+  resumen.getRange('A4:H').clearContent();
+  resumen.getRange('A4:H4').setValues([['Nombre', 'Se juega (±$)', 'Descuento', 'Bono del mes ($)', 'Por referidos ($)', 'Total ($)', 'Faltas', 'Refirió a']])
+    .setFontWeight('bold');
+  if (!filas.length) return { faltaMonto: false, avisos: [] };
   const legible = (f) => `${f.fecha.split('-').reverse().join('/')} · ${f.gravedad} · ${f.detalle}`;
-  resumen.getRange(5, 1, filas.length, 5).setValues(
-    filas.map((f) => [f.nombre, f.bono ?? '', f.descuento, f.cobra ?? '', f.faltas.map(legible).join('\n')]));
+  resumen.getRange(5, 1, filas.length, 8).setValues(filas.map((f) => [
+    f.nombre, f.bono === null ? '' : f.bono / 2, f.descuento, f.bonoDelMes ?? '', f.porReferidos, f.total ?? '',
+    f.faltas.map(legible).join('\n'), f.refirioA.join(', '),
+  ]));
+  resumen.getRange(5, 2, filas.length, 1).setNumberFormat('"±"#,##0.00');
   resumen.getRange(5, 3, filas.length, 1).setNumberFormat('0.00%');
-  return filas.some((f) => f.cobra === null); // true: falta algún monto
+  resumen.getRange(5, 4, filas.length, 3).setNumberFormat('+#,##0.00;-#,##0.00;0.00');
+  return { faltaMonto: filas.some((f) => f.bonoDelMes === null), avisos: avisosDeReferidos(personas, porReferido) };
 }
 
 // Solo nombres: el bono se valida al armar el resumen, no mientras se escribe la lista.
@@ -210,12 +170,44 @@ function leerNombres_() {
   return nombres;
 }
 
+// Columnas: A nombre, B bono (total en juego), C rol, D quién la refirió.
 function leerPersonas_() {
-  const filas = SpreadsheetApp.getActive().getSheetByName('Personas').getDataRange().getValues().slice(1);
-  return filas.filter(([nombre]) => String(nombre).trim()).map(([nombre, bono]) => {
+  const hoja = SpreadsheetApp.getActive().getSheetByName('Personas');
+  if (!hoja.getRange('D1').getValue()) { // una sola vez: el bono pasó a ser el total en juego y llegó la columna de referidos (27-nov-2026)
+    hoja.getRange('B1').setValue('Bono: total en juego ($)');
+    hoja.getRange('D1').setValue('Lo refirió').setFontWeight('bold');
+  }
+  const filas = hoja.getDataRange().getValues().slice(1);
+  return filas.filter(([nombre]) => String(nombre).trim()).map(([nombre, bono, rol, refirio]) => {
     if (bono !== '' && typeof bono !== 'number') throw new Error(`El bono de «${nombre}» en la pestaña Personas no es un número.`);
-    return { nombre: String(nombre).trim(), bono: bono === '' ? null : bono };
+    return { nombre: String(nombre).trim(), bono: bono === '' ? null : bono, rol: String(rol ?? '').trim(), refirio: String(refirio ?? '').trim() };
   });
+}
+
+// Cuánto cobra al mes quien refiere, según su rol.
+function leerPorReferido_() {
+  const filas = pestana_('Referidos', [['Rol de quien refiere', 'Al mes por cada referido ($)'], ['Montacarguistas', 20], ['Camisa negra', 100]])
+    .getDataRange().getValues().slice(1).filter(([rol]) => String(rol).trim());
+  return Object.fromEntries(filas.map(([rol, monto]) => {
+    if (typeof monto !== 'number') throw new Error(`El pago por referido de «${rol}» en la pestaña Referidos no es un número.`);
+    return [String(rol).trim(), monto];
+  }));
+}
+
+// Las pestañas nuevas se crean con sus valores iniciales la primera vez que se usan; después se editan a mano.
+function pestana_(nombre, inicial) {
+  const libro = SpreadsheetApp.getActive();
+  const hoja = libro.getSheetByName(nombre);
+  if (hoja) return hoja;
+  const nueva = libro.insertSheet(nombre);
+  nueva.getRange(1, 1, inicial.length, inicial[0].length).setValues(inicial);
+  nueva.getRange(1, 1, 1, inicial[0].length).setFontWeight('bold');
+  return nueva;
+}
+
+function leerLugares_() {
+  return pestana_('Lugares', [[LUGAR], ['A'], ['B'], ['C'], ['D'], ['E']])
+    .getRange('A2:A').getValues().map(([l]) => String(l).trim()).filter(Boolean);
 }
 
 function leerPesos_() {
